@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Suivi de Budget Mensuel</title>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
+        input, select, button { padding: 10px; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 4px; }
+        .grid-saisie { 
+            display: grid; 
+            grid-template-columns: repeat(2, 1fr); 
+            gap: 10px; 
+            margin-bottom: 15px;
+        }
+        .header-info { display: flex; justify-content: space-between; align-items: center; }
+        .balance-box { 
+            display: flex; 
+            align-items: center; 
+            gap: 15px;
+        }
+        
+        /* Styles du tableau */
+        #transactions-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+        }
+        #transactions-table th, #transactions-table td {
+            border: 1px solid #ddd;
+            padding: 8px;
+            text-align: left;
+        }
+        #transactions-table th {
+            background-color: #f2f2f2;
+            font-weight: bold;
+        }
+        .depense-row {
+            color: #d9534f; /* Rouge pour Dépense */
+        }
+        .revenu-row {
+            color: #5cb85c; /* Vert pour Revenu */
+        }
+        .montant-cell {
+            text-align: right;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="header-info">
+        <h1>Budget Mensuel : {{ filename }}</h1>
+        <div class="balance-box">
+            <span id="current-balance" style="font-size: 1.2em; font-weight: bold;">Solde actuel: Chargement...</span>
+            <a href="/historique">
+                <button>📊 Voir l'Historique</button>
+            </a>
+        </div>
+    </div>
+    <p>Ce fichier est géré dans le répertoire configuré par `config.ini`.</p>
+
+    <hr>
+
+    <section id="saisie-transaction">
+        <h2>Enregistrer une Transaction</h2>
+        <div class="grid-saisie">
+            <input type="hidden" id="input-id"> 
+
+            <input type="date" id="input-date" value="{{ today }}" required>
+            <select id="input-type" required>
+                <option value="DEPENSE">Dépense (Débit)</option>
+                <option value="REVENU">Revenu (Crédit)</option>
+            </select>
+            <input type="number" id="input-montant" placeholder="Montant (€)" step="0.01" required>
+            <input type="text" id="input-tiers" list="tiers-list" placeholder="Tiers (bénéficiaire/source)" required>
+            <datalist id="tiers-list"></datalist>
+
+            <select id="input-categorie" required onchange="populateSousCategories()">
+                <option value="">-- Choisir Catégorie --</option>
+            </select>
+            
+            <select id="input-sous-categorie" required>
+                <option value="">-- Choisir Sous-catégorie --</option>
+            </select>
+        </div>
+        <button id="save-button" onclick="enregistrerTransaction()">Ajouter et Sauvegarder</button>
+        <button id="cancel-button" onclick="resetForm()" style="display:none;">Annuler Édition</button>
+    </section>
+
+    <hr>
+
+    <section id="liste-transactions">
+        <h2>Détail des Opérations</h2>
+        <table id="transactions-table">
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Type</th>
+                    <th>Classification</th>
+                    <th>Tiers</th>
+                    <th style="text-align: right;">Montant (€)</th>
+                    <th>Action</th> 
+                </tr>
+            </thead>
+            <tbody>
+                </tbody>
+        </table>
+        <p id="no-transactions" style="display: none; text-align: center; color: #666;">Aucune transaction enregistrée pour ce mois.</p>
+    </section>
+
+    <script>
+        let categoriesStructure = {};
+        
+        document.getElementById('input-date').valueAsDate = new Date();
+        document.addEventListener('DOMContentLoaded', initializeData);
+
+        function initializeData() {
+            fetchCategoriesStructure();
+            fetchTiersAndPopulate();
+            fetchTransactionsList();
+            fetchCurrentBalance(); 
+        }
+
+        async function fetchCurrentBalance() {
+            try {
+                const response = await fetch('/api/solde_courant');
+                if (!response.ok) throw new Error('Erreur réseau lors du chargement du solde.');
+
+                const data = await response.json();
+                const solde = data.solde;
+                const soldeElement = document.getElementById('current-balance');
+                
+                soldeElement.textContent = `Solde actuel : ${solde.toFixed(2)} €`;
+                
+                // Style la couleur du solde
+                if (solde < 0) {
+                    soldeElement.style.color = '#d9534f'; 
+                } else if (solde > 0) {
+                    soldeElement.style.color = '#5cb85c'; 
+                } else {
+                    soldeElement.style.color = 'black'; 
+                }
+                
+            } catch (error) {
+                console.error("Erreur de chargement du solde courant:", error);
+                document.getElementById('current-balance').textContent = "Solde actuel: Erreur";
+            }
+        }
+
+        async function fetchCategoriesStructure() {
+            try {
+                const response = await fetch('/api/categories_structure');
+                if (!response.ok) throw new Error('Erreur réseau lors du chargement de la structure des catégories.');
+
+                const data = await response.json();
+                categoriesStructure = data.structure;
+                
+                const selectCat = document.getElementById('input-categorie');
+                selectCat.innerHTML = '<option value="">-- Choisir Catégorie --</option>';
+                for (const cat of Object.keys(categoriesStructure).sort()) {
+                    selectCat.innerHTML += `<option value="${cat}">${cat}</option>`;
+                }
+            } catch (error) {
+                console.error("Erreur de chargement de la structure des catégories:", error);
+            }
+        }
+
+        function populateSousCategories() {
+            const selectedCat = document.getElementById('input-categorie').value;
+            const selectSousCat = document.getElementById('input-sous-categorie');
+            
+            selectSousCat.innerHTML = '<option value="">-- Choisir Sous-catégorie --</option>';
+
+            if (selectedCat && categoriesStructure[selectedCat]) {
+                for (const sousCat of categoriesStructure[selectedCat].sort()) {
+                    selectSousCat.innerHTML += `<option value="${sousCat}">${sousCat}</option>`;
+                }
+            }
+        }
+
+        async function fetchTiersAndPopulate() {
+            try {
+                const response = await fetch('/api/tiers');
+                if (!response.ok) throw new Error('Erreur réseau.');
+
+                const tiers = await response.json();
+                
+                const datalist = document.getElementById('tiers-list');
+                datalist.innerHTML = '';
+                
+                tiers.forEach(t => {
+                    const option = document.createElement('option');
+                    option.value = t;
+                    datalist.appendChild(option);
+                });
+            } catch (error) {
+                console.error("Erreur de chargement des tiers:", error);
+            }
+        }
+
+        async function fetchTransactionsList() {
+            try {
+                const response = await fetch('/api/transactions_list');
+                if (!response.ok) throw new Error('Erreur réseau lors de la récupération des transactions.');
+                
+                const transactions = await response.json();
+                const tbody = document.querySelector('#transactions-table tbody');
+                const noTransactionsMsg = document.getElementById('no-transactions');
+                tbody.innerHTML = ''; 
+                
+                if (transactions.length === 0) {
+                    noTransactionsMsg.style.display = 'block';
+                    return;
+                }
+                
+                noTransactionsMsg.style.display = 'none';
+
+                transactions.sort((a, b) => new Date(b.date) - new Date(a.date));
+
+                transactions.forEach(t => {
+                    const row = tbody.insertRow();
+                    
+                    const transactionTiers = t.tiers || 'N/A';
+                    const transactionCat = t.categorie || 'N/A';
+                    const transactionSousCat = t.sous_categorie || 'N/A';
+                    
+                    const isDepense = t.type === 'DEPENSE';
+                    
+                    row.className = isDepense ? 'depense-row' : 'revenu-row';
+                    
+                    row.insertCell().textContent = t.date; 
+                    row.insertCell().textContent = isDepense ? 'Débit' : 'Crédit';
+                    
+                    row.insertCell().textContent = `${transactionCat} (${transactionSousCat})`;
+                    
+                    row.insertCell().textContent = transactionTiers;
+                    
+                    const montantCell = row.insertCell();
+                    montantCell.className = 'montant-cell';
+                    montantCell.textContent = (isDepense ? '-' : '+') + t.montant.toFixed(2) + ' €';
+
+                    const actionCell = row.insertCell();
+                    actionCell.innerHTML = `<button onclick="editTransaction('${t.id}')" title="Éditer">✏️</button>`; 
+                });
+            } catch (error) {
+                console.error("Erreur de chargement de la liste des transactions:", error);
+            }
+        }
+
+        async function editTransaction(id) {
+            const response = await fetch('/api/transactions_list');
+            const transactions = await response.json();
+            const transactionToEdit = transactions.find(t => t.id === id);
+
+            if (!transactionToEdit) {
+                alert("Erreur: Transaction non trouvée.");
+                return;
+            }
+
+            // 1. Remplir les champs du formulaire
+            document.getElementById('input-id').value = id;
+            document.getElementById('input-date').value = transactionToEdit.date;
+            document.getElementById('input-type').value = transactionToEdit.type;
+            document.getElementById('input-montant').value = transactionToEdit.montant;
+            document.getElementById('input-tiers').value = transactionToEdit.tiers;
+            
+            // 2. Sélectionner la Catégorie
+            document.getElementById('input-categorie').value = transactionToEdit.categorie;
+            
+            // 3. Remplir puis sélectionner la Sous-catégorie
+            populateSousCategories(); 
+            // On utilise setTimeout pour s'assurer que les options de sous-catégorie sont créées
+            setTimeout(() => {
+                document.getElementById('input-sous-categorie').value = transactionToEdit.sous_categorie;
+            }, 50);
+
+
+            // 4. Mettre à jour les boutons et l'affichage
+            document.getElementById('save-button').textContent = 'Mettre à jour et Sauvegarder';
+            document.getElementById('cancel-button').style.display = 'inline-block';
+            document.getElementById('saisie-transaction').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        function resetForm() {
+            document.getElementById('input-id').value = '';
+            document.getElementById('input-date').valueAsDate = new Date();
+            document.getElementById('input-type').value = 'DEPENSE';
+            document.getElementById('input-montant').value = '';
+            document.getElementById('input-tiers').value = '';
+            document.getElementById('input-categorie').value = '';
+            document.getElementById('input-sous-categorie').innerHTML = '<option value="">-- Choisir Sous-catégorie --</option>';
+            
+            document.getElementById('save-button').textContent = 'Ajouter et Sauvegarder';
+            document.getElementById('cancel-button').style.display = 'none';
+        }
+
+        async function enregistrerTransaction() {
+            const transactionId = document.getElementById('input-id').value;
+            const isEditing = !!transactionId; 
+            
+            const transactionData = {
+                date: document.getElementById('input-date').value,
+                type: document.getElementById('input-type').value,
+                montant: document.getElementById('input-montant').value,
+                tiers: document.getElementById('input-tiers').value,
+                categorie: document.getElementById('input-categorie').value,
+                sous_categorie: document.getElementById('input-sous-categorie').value,
+            };
+
+            if (!transactionData.date || !transactionData.montant || !transactionData.tiers || !transactionData.categorie || !transactionData.sous_categorie) {
+                alert("Veuillez remplir tous les champs (y compris Catégorie et Sous-catégorie).");
+                return;
+            }
+
+            try {
+                const url = isEditing ? `/api/transactions/${transactionId}` : '/api/transactions';
+                const method = isEditing ? 'PUT' : 'POST';
+
+                const response = await fetch(url, {
+                    method: method,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(transactionData)
+                });
+                
+                const result = await response.json();
+
+                if (result.success) {
+                    alert(`Transaction ${isEditing ? 'mise à jour' : 'enregistrée'} avec succès !`);
+                    
+                    resetForm(); 
+
+                    fetchTiersAndPopulate();
+                    fetchTransactionsList(); 
+                    fetchCurrentBalance(); 
+                } else {
+                    alert('Erreur: ' + result.message);
+                }
+            } catch (error) {
+                alert("Erreur de communication avec l'application.");
+            }
+        }
+    </script>
+</body>
+</html>

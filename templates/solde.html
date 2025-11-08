@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>Historique et Répartition du Solde</title>
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    
+    <style>
+        body { font-family: sans-serif; max-width: 1200px; margin: 0 auto; padding: 20px; }
+        .controls { margin-bottom: 20px; padding: 10px; background-color: #f9f9f9; border-radius: 5px; display: flex; align-items: center; justify-content: space-between;}
+        .controls label, .controls input, .controls button { margin-right: 10px; padding: 8px;}
+        .chart-container { margin-top: 20px; border: 1px solid #ccc; padding: 10px; border-radius: 8px; }
+        .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        #soldePlot { height: 500px; width: 100%; } 
+        #pieChart { height: 450px; width: 100%; }
+        #message-info { margin-left: 20px; color: grey; }
+    </style>
+</head>
+<body>
+    <h1>📊 Analyse Budgétaire</h1>
+    
+    <div class="controls">
+        <div style="display: flex; align-items: center;">
+            <label for="start_date">Du:</label>
+            <input type="date" id="start_date">
+            
+            <label for="end_date">Au:</label>
+            <input type="date" id="end_date">
+            
+            <button onclick="fetchData()">Actualiser les Graphiques</button>
+        </div>
+        <div>
+            <a href="/">
+                <button>Retour à l'Accueil</button>
+            </a>
+        </div>
+    </div>
+    
+    <p id="message-info" style="color: grey; margin-top: 10px;"></p>
+
+    <div class="charts-grid">
+        <div class="chart-container">
+            <h2>Répartition des Catégories</h2>
+            <select id="pie-type-select" onchange="fetchRepartitionData()">
+                <option value="DEPENSE">Dépenses (Débit)</option>
+                <option value="REVENU">Revenus (Crédit)</option>
+            </select>
+            <div id="pieChart"></div>
+        </div>
+        
+        <div class="chart-container">
+            <h2>Évolution du Solde</h2>
+            <div id="soldePlot"></div>
+        </div>
+    </div>
+    
+    <script>
+        document.addEventListener('DOMContentLoaded', initializePage);
+        
+        async function initializePage() {
+            const today = new Date();
+            const firstDayOfMonth = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10);
+            
+            document.getElementById('start_date').value = firstDayOfMonth;
+            
+            // --- NOUVEAU: Récupérer la date de la dernière transaction ---
+            let latestDate = today.toISOString().slice(0, 10); 
+            
+            try {
+                const response = await fetch('/api/latest_date');
+                const data = await response.json();
+                latestDate = data.latest_date;
+            } catch (error) {
+                console.error("Erreur de récupération de la date la plus récente, utilisation de la date du jour.", error);
+            }
+            
+            // Mettre à jour le champ de date de fin
+            document.getElementById('end_date').value = latestDate;
+            
+            fetchData();
+        }
+
+        function getDates() {
+            return {
+                startDate: document.getElementById('start_date').value,
+                endDate: document.getElementById('end_date').value
+            };
+        }
+
+        function fetchData() {
+            fetchHistorique();
+            fetchRepartitionData();
+        }
+
+        // --- Logique du Graphique en Ligne (Solde) ---
+
+        async function fetchHistorique() {
+            const infoMsg = document.getElementById('message-info');
+            const plotDiv = document.getElementById('soldePlot');
+            infoMsg.textContent = 'Chargement des données...';
+            
+            const { startDate, endDate } = getDates();
+            const url = `/api/historique?start_date=${startDate}&end_date=${endDate}`;
+            
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+                
+                if (data.dates.length === 0 || (data.dates.length === 1 && data.soldes[0] === 0)) {
+                    plotDiv.innerHTML = "<p style='text-align:center;'>Pas assez de données pour générer le graphique de solde sur cette période.</p>";
+                    infoMsg.textContent = "";
+                    return;
+                }
+                
+                renderPlotlyChart(data.dates, data.soldes);
+                infoMsg.textContent = "";
+                
+            } catch (error) {
+                console.error("Erreur de chargement de l'historique:", error);
+                infoMsg.textContent = "Erreur : Impossible de charger les données historiques.";
+            }
+        }
+        
+        function renderPlotlyChart(dates, soldes) {
+            const data = [{
+                x: dates, 
+                y: soldes, 
+                type: 'scatter',
+                mode: 'lines',
+                name: 'Solde Cumulé',
+                line: { color: 'rgb(75, 192, 192)', width: 2 },
+                fill: 'tozeroy',
+                fillcolor: 'rgba(75, 192, 192, 0.2)'
+            }];
+
+            const layout = {
+                title: 'Évolution du Solde',
+                xaxis: { title: 'Date', type: 'date', tickformat: '%d %b %Y' },
+                yaxis: { title: 'Solde (€)', rangemode: 'tozero', tickprefix: '€' },
+                hovermode: 'x unified',
+                responsive: true,
+                margin: { l: 60, r: 20, t: 40, b: 60 }
+            };
+
+            Plotly.newPlot('soldePlot', data, layout, {responsive: true});
+        }
+
+        // --- Logique du Graphique en Camembert (Répartition) ---
+
+        async function fetchRepartitionData() {
+            const pieDiv = document.getElementById('pieChart');
+            const typeFiltre = document.getElementById('pie-type-select').value;
+            const { startDate, endDate } = getDates();
+
+            pieDiv.innerHTML = '<p style="text-align:center;">Chargement de la répartition...</p>';
+            
+            const url = `/api/repartition_categories?type=${typeFiltre}&start_date=${startDate}&end_date=${endDate}`;
+
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+
+                if (data.values.length === 0 || data.total === 0) {
+                    pieDiv.innerHTML = "<p style='text-align:center;'>Aucune transaction de ce type n'a été trouvée sur cette période.</p>";
+                    return;
+                }
+                
+                renderPieChart(data.labels, data.values, typeFiltre);
+                
+            } catch (error) {
+                console.error("Erreur de chargement de la répartition:", error);
+                pieDiv.innerHTML = "<p style='text-align:center; color: red;'>Erreur lors du chargement des données de répartition.</p>";
+            }
+        }
+
+        function renderPieChart(labels, values, typeFiltre) {
+            const chartTitle = (typeFiltre === 'DEPENSE') ? 
+                'Répartition des Dépenses par Catégorie' : 
+                'Répartition des Revenus par Catégorie';
+                
+            const data = [{
+                values: values,
+                labels: labels,
+                type: 'pie',
+                hoverinfo: 'label+percent+value',
+                textinfo: 'percent',
+                marker: {
+                    colors: Plotly.d3.scale.category10()
+                }
+            }];
+
+            const layout = {
+                title: chartTitle,
+                height: 400,
+                showlegend: true,
+                margin: { l: 20, r: 20, t: 40, b: 20 }
+            };
+
+            Plotly.newPlot('pieChart', data, layout, {responsive: true});
+        }
+    </script>
+</body>
+</html>
